@@ -35,6 +35,14 @@ export interface Params {
   belowHigh: number;
   /** Price now at least this much above the flush-window trough (recovering). */
   recoverUp: number;
+  /** Fresh-coin snipe: age (slots) under which the early-surge signal applies instead. */
+  snipeAge: number;
+  /** Early surge: price now at least this much above the coin's first trade price. */
+  snipeUp: number;
+  /** Early surge: net buy SOL over the entry window. */
+  snipeNetSol: number;
+  /** Early surge: distinct buying wallets in the entry window. */
+  snipeBuyers: number;
   /** Curve real SOL bounds at entry. */
   minRqSol: number;
   maxRqSol: number;
@@ -99,15 +107,19 @@ export interface Params {
 // into strength only, whole-position exits. Sized for the 10 SOL capital and the 1% reserve cap.
 export const DEFAULT_PARAMS: Params = {
   window: 30,
-  minNetSol: 0.5,
-  minBuys: 6,
-  minBuyers: 6,
+  minNetSol: 1.0,
+  minBuys: 8,
+  minBuyers: 8,
   nearHigh: 0.92,
   accel: 1,
   flushWindow: 90,
   flushDrop: 0.45,
-  belowHigh: 0.62,
-  recoverUp: 0.08,
+  belowHigh: 0.55,
+  recoverUp: 0.12,
+  snipeAge: 0,
+  snipeUp: 0.2,
+  snipeNetSol: 0.3,
+  snipeBuyers: 4,
   minRqSol: 0.5,
   maxRqSol: 50,
   minAge: 150,
@@ -115,12 +127,12 @@ export const DEFAULT_PARAMS: Params = {
   minBuySol: 0.01,
   buySlipBps: 1500,
   stopLoss: 0.2,
-  trail: 0.25,
-  trailArm: 0.25,
+  trail: 0.4,
+  trailArm: 0.5,
   fadeWindow: 15,
-  fadeNetSol: 0.3,
+  fadeNetSol: 0.15,
   bigSellSol: 2,
-  maxHold: 1200,
+  maxHold: 1500,
   holdIfUp: 0.1,
   cooldown: 150,
   maxEntries: 2,
@@ -201,7 +213,25 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
    */
   const entrySignal = (t: Tape, now: number, rqSol: number): boolean => {
     if (rqSol < p.minRqSol || rqSol > p.maxRqSol) return false;
-    if (t.created === null || now - t.created < p.minAge) return false;
+    if (t.created === null) return false;
+    // Fresh-coin snipe: catch the first organic surge right after creation, before any
+    // flush exists to measure. Broad early buying, price already up off its first trade.
+    if (now - t.created < p.snipeAge) {
+      let firstPrice = 0;
+      let last = 0;
+      let net = 0;
+      const byUser = new Set<string>();
+      for (const tr of t.trades) {
+        if (tr.slot <= now - p.window) continue;
+        if (firstPrice <= 0) firstPrice = tr.price;
+        last = tr.price;
+        net += tr.buy ? tr.sol : -tr.sol;
+        if (tr.buy) byUser.add(tr.user);
+      }
+      if (firstPrice <= 0 || last <= 0) return false;
+      return last >= firstPrice * (1 + p.snipeUp) && net >= p.snipeNetSol && byUser.size >= p.snipeBuyers;
+    }
+    if (now - t.created < p.minAge) return false;
     const fromFlush = now - p.flushWindow;
     const from = now - p.window;
     const mid = now - p.window / 2;
